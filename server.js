@@ -17,40 +17,38 @@ function makeCode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let code;
   do {
-    code = Array.from({ length: 5 }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
+    code = Array.from({ length: 6 }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
   } while (rooms.has(code));
   return code;
 }
 
-function publicState(room) {
+function stateFor(room) {
   return {
     code: room.code,
     status: room.status,
     round: room.round,
-    maxRounds: MAX_ROUNDS,
-    winsToMatch: WINS_TO_MATCH,
+    wins: { ...room.wins },
     players: room.players.map((id, index) => ({
-      id,
+      socketId: id,
       number: index + 1,
       connected: io.sockets.sockets.has(id),
-      score: room.scores[id] || 0
-    })),
-    scores: { ...room.scores }
+      wins: room.wins[id] || 0
+    }))
   };
 }
 
 function emitState(room) {
-  io.to(room.code).emit("room:state", publicState(room));
+  io.to(room.code).emit("room:state", stateFor(room));
 }
 
-function reply(ack, data) {
+function ackReply(ack, data) {
   if (typeof ack === "function") ack(data);
 }
 
 function fail(socket, ack, message) {
-  const result = { ok: false, error: message, message };
+  const result = { ok: false, message };
   socket.emit("room:error", result);
-  reply(ack, result);
+  ackReply(ack, result);
 }
 
 function beginRound(room) {
@@ -58,10 +56,9 @@ function beginRound(room) {
   room.dead.clear();
   room.ready.clear();
   io.to(room.code).emit("round:started", {
-    code: room.code,
     round: room.round,
     maxRounds: MAX_ROUNDS,
-    scores: { ...room.scores }
+    wins: { ...room.wins }
   });
   emitState(room);
 }
@@ -72,37 +69,38 @@ function finishRound(room, loserId) {
   if (!winnerId) return;
 
   room.status = "between";
-  room.scores[winnerId] = (room.scores[winnerId] || 0) + 1;
-  const result = {
+  room.wins[winnerId] = (room.wins[winnerId] || 0) + 1;
+
+  const matchOver =
+    room.wins[winnerId] >= WINS_TO_MATCH ||
+    room.wins[loserId] >= WINS_TO_MATCH ||
+    room.round >= MAX_ROUNDS;
+
+  io.to(room.code).emit("round:result", {
     round: room.round,
-    loserId,
-    winnerId,
-    scores: { ...room.scores },
-    nextRound: room.round < MAX_ROUNDS &&
-      room.scores[winnerId] < WINS_TO_MATCH &&
-      room.scores[loserId] < WINS_TO_MATCH
-  };
+    winnerSocketId: winnerId,
+    loserSocketId: loserId,
+    wins: { ...room.wins },
+    matchOver
+  });
 
-  io.to(room.code).emit("round:result", result);
-  emitState(room);
-
-  if (room.scores[winnerId] >= WINS_TO_MATCH ||
-      room.scores[loserId] >= WINS_TO_MATCH ||
-      room.round >= MAX_ROUNDS) {
+  if (matchOver) {
     room.status = "finished";
-    const championId = room.scores[room.players[0]] === room.scores[room.players[1]]
-      ? null
-      : (room.scores[room.players[0]] > room.scores[room.players[1]]
-        ? room.players[0] : room.players[1]);
     io.to(room.code).emit("match:finished", {
-      championId,
-      scores: { ...room.scores },
+      championSocketId: winnerId,
+      wins: { ...room.wins },
       roundsPlayed: room.round
     });
-    emitState(room);
   } else {
     room.round += 1;
   }
+  emitState(room);
+}
+
+function closeRoom(room, message) {
+  io.to(room.code).emit("room:closed", { message });
+  for (const id of room.players) playerRooms.delete(id);
+  rooms.delete(room.code);
 }
 
 app.get("/", (_req, res) => {
@@ -125,15 +123,16 @@ io.on("connection", socket => {
     message: "Conectado ao servidor do No Coin Rush!"
   });
 
-  socket.on("room:create", (payload = {}, ack) => {
+  socket.on("room:create", (_payload = {}, ack) => {
     if (playerRooms.has(socket.id)) {
       return fail(socket, ack, "Você já está em uma sala.");
     }
+
     const code = makeCode();
     const room = {
       code,
       players: [socket.id],
-      scores: { [socket.id]: 0 },
+      wins: { [socket.id]: 0 },
       round: 1,
       status: "waiting",
       dead: new Set(),
@@ -142,15 +141,20 @@ io.on("connection", socket => {
     rooms.set(code, room);
     playerRooms.set(socket.id, code);
     socket.join(code);
-    const data = { ok: true, code, room: publicState(room) };
-    socket.emit("room:created", data);
-    reply(ack, data);
+
+    const result = { ok: true, code, room: stateFor(room) };
+    ackReply(ack, result);
+    socket.emit("room:created", result);
     emitState(room);
   });
 
   socket.on("room:join", (payload = {}, ack) => {
     const code = String(payload.code || payload.roomCode || "").trim().toUpperCase();
     const room = rooms.get(code);
+
+    if (!/^[A-Z0-9]{6}$/.test(code)) {
+      return fail(socket, ack, "O código precisa ter 6 caracteres.");
+    }
     if (!room) return fail(socket, ack, "Sala não encontrada.");
     if (room.status !== "waiting" || room.players.length !== 1) {
       return fail(socket, ack, "Essa sala não está disponível.");
@@ -158,84 +162,63 @@ io.on("connection", socket => {
     if (playerRooms.has(socket.id)) {
       return fail(socket, ack, "Você já está em uma sala.");
     }
+
     room.players.push(socket.id);
-    room.scores[socket.id] = 0;
+    room.wins[socket.id] = 0;
     playerRooms.set(socket.id, code);
     socket.join(code);
-    const data = { ok: true, code, room: publicState(room) };
-    socket.emit("room:joined", data);
-    reply(ack, data);
+
+    const result = { ok: true, code, room: stateFor(room) };
+    ackReply(ack, result);
+    socket.emit("room:joined", result);
+
+    room.status = "playing";
     io.to(code).emit("match:started", {
-      code,
       round: 1,
       maxRounds: MAX_ROUNDS,
       winsToMatch: WINS_TO_MATCH,
-      scores: { ...room.scores }
+      wins: { ...room.wins }
     });
     beginRound(room);
   });
 
-  socket.on("round:dead", (payload = {}, ack) => {
+  socket.on("round:dead", (_payload = {}, ack) => {
     const code = playerRooms.get(socket.id);
     const room = code && rooms.get(code);
     if (!room || room.status !== "playing" || !room.players.includes(socket.id)) {
       return fail(socket, ack, "Não há rodada ativa.");
     }
     if (room.dead.has(socket.id)) {
-      return reply(ack, { ok: true, duplicate: true });
+      return ackReply(ack, { ok: true, duplicate: true });
     }
+
     room.dead.add(socket.id);
-    reply(ack, { ok: true });
+    ackReply(ack, { ok: true });
     finishRound(room, socket.id);
   });
 
-  socket.on("round:ready", (payload = {}, ack) => {
+  socket.on("round:ready", (_payload = {}, ack) => {
     const code = playerRooms.get(socket.id);
     const room = code && rooms.get(code);
     if (!room || room.status !== "between") {
       return fail(socket, ack, "A próxima rodada ainda não está disponível.");
     }
     room.ready.add(socket.id);
-    reply(ack, { ok: true });
+    ackReply(ack, { ok: true });
     if (room.ready.size === 2) beginRound(room);
   });
 
   socket.on("room:leave", (_payload, ack) => {
     const code = playerRooms.get(socket.id);
     const room = code && rooms.get(code);
-    if (room) {
-      room.players = room.players.filter(id => id !== socket.id);
-      delete room.scores[socket.id];
-      playerRooms.delete(socket.id);
-      socket.leave(code);
-      if (room.players.length === 0) {
-        rooms.delete(code);
-      } else {
-        io.to(code).emit("room:closed", { reason: "O outro jogador saiu da sala." });
-        rooms.delete(code);
-        const other = room.players[0];
-        playerRooms.delete(other);
-      }
-    }
-    reply(ack, { ok: true });
+    if (room) closeRoom(room, "O outro jogador saiu da sala.");
+    ackReply(ack, { ok: true });
   });
 
   socket.on("disconnect", reason => {
     const code = playerRooms.get(socket.id);
     const room = code && rooms.get(code);
-    if (room) {
-      room.players = room.players.filter(id => id !== socket.id);
-      delete room.scores[socket.id];
-      playerRooms.delete(socket.id);
-      if (room.players.length === 0) {
-        rooms.delete(code);
-      } else {
-        io.to(code).emit("room:closed", { reason: "O outro jogador desconectou." });
-        const other = room.players[0];
-        playerRooms.delete(other);
-        rooms.delete(code);
-      }
-    }
+    if (room) closeRoom(room, "O outro jogador desconectou.");
     console.log("Jogador desconectado:", socket.id, reason);
   });
 });
