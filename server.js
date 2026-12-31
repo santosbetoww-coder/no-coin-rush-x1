@@ -1,5 +1,7 @@
 const express = require("express");
 const http = require("http");
+const path = require("path");
+const fs = require("fs");
 const { Server } = require("socket.io");
 
 const app = express();
@@ -106,7 +108,9 @@ function closeRoom(room, message) {
 }
 
 app.get("/", (_req, res) => {
-  res.status(200).send("No Coin Rush X1 server online!");
+  const gameFile = path.join(__dirname, "index.html");
+  if (fs.existsSync(gameFile)) return res.sendFile(gameFile);
+  res.status(200).send("No Coin Rush X1 server online! O arquivo index.html do jogo ainda não foi publicado.");
 });
 
 app.get("/health", (_req, res) => {
