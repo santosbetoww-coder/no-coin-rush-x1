@@ -51,15 +51,17 @@ function fail(socket, ack, message) {
   ackReply(ack, result);
 }
 
-function beginRound(room) {
+function beginRound(room, announce = true) {
   room.status = "playing";
   room.dead.clear();
   room.ready.clear();
-  io.to(room.code).emit("round:started", {
-    round: room.round,
-    maxRounds: MAX_ROUNDS,
-    wins: { ...room.wins }
-  });
+  if (announce) {
+    io.to(room.code).emit("round:started", {
+      round: room.round,
+      maxRounds: MAX_ROUNDS,
+      wins: { ...room.wins }
+    });
+  }
   emitState(room);
 }
 
@@ -172,14 +174,13 @@ io.on("connection", socket => {
     ackReply(ack, result);
     socket.emit("room:joined", result);
 
-    room.status = "playing";
     io.to(code).emit("match:started", {
       round: 1,
       maxRounds: MAX_ROUNDS,
       winsToMatch: WINS_TO_MATCH,
       wins: { ...room.wins }
     });
-    beginRound(room);
+    beginRound(room, false);
   });
 
   socket.on("round:dead", (_payload = {}, ack) => {
