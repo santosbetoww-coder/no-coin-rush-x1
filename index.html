@@ -1377,6 +1377,6 @@ const x1Button=document.createElement('button');x1Button.textContent='⚔️ X1 
 $('x1create').onclick=x1Create;$('x1join').onclick=x1Join;$('x1back').onclick=()=>show('menu');$('x1exit').onclick=x1Leave;
 $('x1ready').onclick=()=>{if(x1Socket&&x1Socket.connected&&x1Room){x1Socket.emit('round:ready');$('x1resulttext').textContent='Aguardando o outro jogador...';$('x1ready').disabled=true;$('x1ready').textContent='AGUARDANDO...'}};
 const x1OriginalOver=over;over=function(){x1OriginalOver();if(x1Room&&x1Socket&&x1Socket.connected&&!x1DeadSent){x1DeadSent=true;x1WaitingResult=true;x1Socket.emit('round:dead',{score:score()});$('ob').textContent='Aguardando resultado do X1...'}};
-const x1OriginalStart=start;start=function(){x1DeadSent=false;x1WaitingResult=false;$('x1ready').disabled=false;$('x1ready').textContent='PRÓXIMA RODADA';x1OriginalStart()};
+const x1OriginalStart=start;start=function(){x1DeadSent=false;x1WaitingResult=false;if(x1Room)NC=1;$('x1ready').disabled=false;$('x1ready').textContent='PRÓXIMA RODADA';x1OriginalStart()};
 /* ---------- fim do X1 online ---------- */
 </script></body></html>
